@@ -1,0 +1,56 @@
+from datetime import datetime, timezone
+from typing import Any
+
+
+def _to_candidate(raw: dict, position: int) -> dict:
+    return {
+        "rank":         position,
+        "candidate_id": str(raw.get("dniCandidato", "")),
+        "name":         raw.get("nombreCandidato", ""),
+        "party":        raw.get("nombreAgrupacionPolitica", ""),
+        "party_id":     raw.get("idAgrupacionPolitica"),
+        "votes":        int(raw.get("totalVotosValidos", 0)),
+        "percentage":   float(raw.get("porcentajeVotosValidos", 0.0)),
+    }
+
+
+def _to_totals(raw: dict) -> dict:
+    total = int(raw.get("totalActas", 0))
+    counted = int(raw.get("contabilizadas", 0))
+    return {
+        "actas_contabilizadas_pct": float(raw.get("actasContabilizadas", 0.0)),
+        "actas_contabilizadas":     counted,
+        "actas_total":              total,
+        "actas_pendientes":         total - counted,
+        "actas_enviadas_jee":       int(raw.get("enviadasJee", 0)),
+        "actas_pendientes_jee":     int(raw.get("pendientesJee", 0)),
+        "total_votes_cast":         int(raw.get("totalVotosEmitidos", 0)),
+        "total_valid_votes":        int(raw.get("totalVotosValidos", 0)),
+        "citizen_participation_pct": float(raw.get("participacionCiudadana", 0.0)),
+    }
+
+
+def create_snapshot(
+    election_key: str,
+    election_label: str,
+    scope: str,
+    raw_totales: dict,
+    raw_participantes: list,
+) -> dict:
+    ranked = sorted(
+        raw_participantes,
+        key=lambda c: c.get("totalVotosValidos", 0),
+        reverse=True,
+    )
+    return {
+        "election":      election_key,
+        "label":         election_label,
+        "scope":         scope,
+        "snapshot_time": datetime.now(timezone.utc).isoformat(),
+        "actas":         _to_totals(raw_totales),
+        "candidates":    [_to_candidate(c, pos) for pos, c in enumerate(ranked, start=1)],
+    }
+
+
+def counted_pct(snapshot: dict) -> float:
+    return snapshot.get("actas", {}).get("actas_contabilizadas_pct", 0.0)
