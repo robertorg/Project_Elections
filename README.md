@@ -91,9 +91,10 @@ The ONPE API requires an active browser session. `fetcher.py` manages a headless
 ### AI Chat (RAG)
 The `AI/` module implements a retrieval-augmented generation pipeline:
 1. `data_loader.py` converts the latest snapshots into labeled text chunks.
-2. `embeddings.py` encodes them using a local embedding model via Ollama.
+2. `embeddings.py` encodes them locally using `sentence-transformers` (`all-MiniLM-L6-v2`) — no external service required.
 3. `vectorstore.py` stores embeddings in memory and ranks by cosine similarity.
 4. `rag.py` retrieves the top-k relevant chunks plus a set of always-pinned sources, and injects them into the LLM context window so responses stay grounded in current data.
+5. `main.py` streams the final response token-by-token via **Groq** (`llama-3.3-70b-versatile`) using Server-Sent Events.
 
 ---
 
@@ -115,7 +116,7 @@ The `AI/` module implements a retrieval-augmented generation pipeline:
 |---|---|
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Recharts, D3-geo |
 | Backend | Python 3.12, FastAPI, Uvicorn, Selenium, httpx |
-| AI / NLP | Ollama (local LLM + embeddings), custom RAG pipeline |
+| AI / NLP | Groq API (LLM streaming), sentence-transformers (local embeddings), custom RAG pipeline |
 | Deployment | Docker, Nginx, multi-stage build |
 
 ---
@@ -126,6 +127,7 @@ The `AI/` module implements a retrieval-augmented generation pipeline:
 - Node.js 20+
 - Python 3.12+
 - Google Chrome or Chromium installed
+- A free [Groq API key](https://console.groq.com) for the AI chat
 
 ### Backend
 ```bash
@@ -133,7 +135,7 @@ cd Backend
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env           # configure Ollama URL to enable AI chat
+cp .env.example .env           # add GROQ_API_KEY to enable AI chat
 uvicorn main:app --reload --port 8000
 ```
 
