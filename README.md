@@ -1,4 +1,4 @@
-# Peru Electoral Data Analytics Platform
+# Electoral Data Analytics Platform
 
 A full-stack platform for tracking live Peruvian election results from ONPE (Oficina Nacional de Procesos Electorales) during the 2026 general elections. The system continuously ingests official vote count data, stores time-series snapshots, runs probabilistic outcome simulations, and serves an interactive web dashboard with an AI-powered chat assistant.
 
