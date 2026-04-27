@@ -1,9 +1,10 @@
 import logging
 import math
-import random
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+
+import numpy as np
 
 import storage
 from config import STORE_DIR, DEPT_MAP, ubigeo_for
@@ -91,7 +92,7 @@ def _get_trend_data() -> list[dict]:
     return result
 
 
-# ── Trend analysis ────────────────────────────────────────────────────────
+# ── Trend analysis ─────────────────────────────────────────────────────────
 
 def _trend_stats(history: list[dict], cid: str) -> dict:
     points = [
@@ -117,8 +118,8 @@ def _trend_stats(history: list[dict], cid: str) -> dict:
     ]
     volatility = 0.05
     if deltas:
-        mean_d  = sum(deltas) / len(deltas)
-        var     = sum((d - mean_d) ** 2 for d in deltas) / len(deltas)
+        mean_d = sum(deltas) / len(deltas)
+        var    = sum((d - mean_d) ** 2 for d in deltas) / len(deltas)
         volatility = max(math.sqrt(var), 0.01)
 
     last_delta = deltas[-1] if deltas else 0.0
@@ -136,7 +137,7 @@ def _trend_stats(history: list[dict], cid: str) -> dict:
     }
 
 
-# ── Regional extrapolation ────────────────────────────────────────────────
+# ── Regional extrapolation ─────────────────────────────────────────────────
 
 def _estimate_region(region: dict) -> dict:
     pct     = region["actas_pct"]
@@ -147,8 +148,8 @@ def _estimate_region(region: dict) -> dict:
     if pct <= 0 or total <= 0:
         return {}
 
-    vpa       = _ratio(valid, counted) if counted > 0 else 0
-    remaining = total - counted
+    vpa            = _ratio(valid, counted) if counted > 0 else 0
+    remaining      = total - counted
     proj_remaining = vpa * remaining
     out = {}
     for c in region["candidates"]:
@@ -158,7 +159,7 @@ def _estimate_region(region: dict) -> dict:
     return out
 
 
-# ── Monte Carlo ────────────────────────────────────────────────────────────
+# ── Monte Carlo (Dirichlet-Multinomial, numpy vectorized) ──────────────────
 
 def _monte_carlo(
     national: dict,
@@ -166,14 +167,14 @@ def _monte_carlo(
     history: list[dict],
     n_runs: int = NUM_RUNS,
 ) -> dict:
-    nat_actas    = national.get("actas", {})
-    nat_pct      = nat_actas.get("actas_contabilizadas_pct", 0)
-    nat_cands    = national.get("candidates", [])
+    nat_actas = national.get("actas", {})
+    nat_pct   = nat_actas.get("actas_contabilizadas_pct", 0)
+    nat_cands = national.get("candidates", [])
 
     if not nat_cands or nat_pct <= 0:
         return {}
 
-    cid_list = []
+    cid_list  = []
     cand_meta = {}
     for c in nat_cands:
         cid = c["candidate_id"]
@@ -188,7 +189,10 @@ def _monte_carlo(
     if not cid_list:
         return {}
 
-    trends    = {cid: _trend_stats(history, cid) for cid in cid_list}
+    nc     = len(cid_list)
+    trends = {cid: _trend_stats(history, cid) for cid in cid_list}
+
+    # Regional extrapolations
     estimates = []
     for r in regions:
         if r.get("ubigeo") == "abroad":
@@ -196,32 +200,32 @@ def _monte_carlo(
         ext = _estimate_region(r)
         if ext:
             estimates.append({
-                "name":             r["name"],
-                "actas_pct":        r["actas_pct"],
-                "actas_remaining":  max(0, r["actas_total"] - r["actas_counted"]),
-                "actas_remaining_pct": 100.0 - r["actas_pct"],
-                "estimates":        ext,
+                "name":            r["name"],
+                "actas_pct":       r["actas_pct"],
+                "actas_remaining": max(0, r["actas_total"] - r["actas_counted"]),
+                "estimates":       ext,
             })
 
-    nat_valid    = nat_actas.get("total_valid_votes", 0) or 0
-    nat_counted  = nat_actas.get("actas_contabilizadas", 0)
-    nat_total    = nat_actas.get("actas_total", 0)
-    vpa          = _ratio(nat_valid, nat_counted)
-    nat_rem      = nat_total - nat_counted
-    nat_est      = nat_valid + vpa * nat_rem
+    # National totals
+    nat_valid   = nat_actas.get("total_valid_votes", 0) or 0
+    nat_counted = nat_actas.get("actas_contabilizadas", 0)
+    nat_total   = nat_actas.get("actas_total", 0)
+    vpa         = _ratio(nat_valid, nat_counted)
+    nat_rem     = nat_total - nat_counted
+    nat_est     = nat_valid + vpa * nat_rem
 
-    baseline = {
-        cid: sum(e["estimates"].get(cid, 0) for e in estimates)
-        for cid in cid_list
-    }
+    # Baseline vote sums across regions, scaled to nat_est
+    baseline = {cid: sum(e["estimates"].get(cid, 0) for e in estimates) for cid in cid_list}
     bt = sum(baseline.values())
     if bt > 0:
         scale = nat_est / bt
         for cid in cid_list:
             baseline[cid] *= scale
 
-    rem_frac   = max(0.001, (100.0 - nat_pct) / 100.0)
-    reg_var    = {}
+    rem_frac = max(0.001, (100.0 - nat_pct) / 100.0)
+
+    # Per-candidate regional variance (in percentage points)
+    reg_var = {}
     for cid in cid_list:
         pcts, weights = [], []
         for e in estimates:
@@ -241,48 +245,80 @@ def _monte_carlo(
         else:
             reg_var[cid] = 0.5 * rem_frac
 
-    run_votes = {cid: [] for cid in cid_list}
-    run_ranks = {cid: [] for cid in cid_list}
+    # ── Dirichlet concentration ────────────────────────────────────────────
+    #
+    # We model the final vote-share vector as Dirichlet(α), which:
+    #   - enforces all shares sum to 1 (unlike independent Gaussians)
+    #   - captures cross-candidate correlation implicitly
+    #
+    # We set α = adj_shares * κ, where κ is derived from per-candidate
+    # uncertainty σ_i via: Var(share_i) ≈ p_i(1-p_i) / (κ+1) = σ_i²
+    # → κ ≈ median( p_i(1-p_i) / σ_i² )
 
-    for _ in range(n_runs):
-        sim = {}
-        for cid in cid_list:
-            t      = trends[cid]
-            base   = baseline.get(cid, 0)
-            r_sig  = reg_var.get(cid, 0.5 * rem_frac)
-            h_sig  = t["volatility"] * rem_frac * 4.0
-            sigma  = max(math.sqrt(r_sig ** 2 + h_sig ** 2), 0.3 * rem_frac)
-            noise  = random.gauss(0, sigma)
-            bias   = t["momentum"] * rem_frac * 2.0
-            val    = max(0, base + (noise + bias) * nat_est / 100.0)
-            sim[cid] = val
+    base_shares = np.array([baseline.get(cid, 0) for cid in cid_list], dtype=np.float64)
+    if base_shares.sum() > 0:
+        base_shares /= base_shares.sum()
+    else:
+        base_shares = np.ones(nc, dtype=np.float64) / nc
 
-        total_sim = sum(sim.values())
-        if total_sim > 0:
-            norm = nat_est / total_sim
-            for cid in cid_list:
-                sim[cid] *= norm
+    # Momentum shifts the mean shares before computing α
+    momentum_adj = np.array(
+        [trends[cid]["momentum"] * rem_frac * 2.0 / 100.0 for cid in cid_list],
+        dtype=np.float64,
+    )
+    adj_shares = np.maximum(base_shares + momentum_adj, 1e-8)
+    adj_shares /= adj_shares.sum()
 
-        for cid in cid_list:
-            run_votes[cid].append(sim[cid])
-        for rank_idx, cid in enumerate(
-            sorted(cid_list, key=lambda x: sim[x], reverse=True)
-        ):
-            run_ranks[cid].append(rank_idx + 1)
+    # Combined σ per candidate (fraction units)
+    sigma_frac = np.array(
+        [
+            max(
+                math.sqrt(
+                    reg_var.get(cid, 0.5 * rem_frac) ** 2
+                    + (trends[cid]["volatility"] * rem_frac * 4.0) ** 2
+                ),
+                0.3 * rem_frac,
+            ) / 100.0
+            for cid in cid_list
+        ],
+        dtype=np.float64,
+    )
 
+    kappa_per_cand = (
+        adj_shares * (1.0 - adj_shares) / np.maximum(sigma_frac ** 2, 1e-12) - 1.0
+    )
+    kappa = float(np.median(kappa_per_cand))
+    kappa = max(kappa, 2.0)  # keep distribution well-defined
+
+    alpha = adj_shares * kappa  # shape (nc,), all positive
+
+    # ── Vectorized sampling ────────────────────────────────────────────────
+    # shape (n_runs, nc) — every row sums to 1
+    share_samples = np.random.dirichlet(alpha, size=n_runs)
+    vote_samples  = share_samples * nat_est   # (n_runs, nc)
+
+    # 1-based rank matrix: rank_matrix[i, j] = rank of candidate j in run i
+    order       = np.argsort(-vote_samples, axis=1)          # (n_runs, nc)
+    rank_matrix = np.empty_like(order)
+    rows = np.arange(n_runs)[:, None]
+    rank_matrix[rows, order] = np.arange(nc)[None, :] + 1
+
+    # ── Build output ───────────────────────────────────────────────────────
     out = {}
-    for cid in cid_list:
-        vlist  = run_votes[cid]
-        rlist  = run_ranks[cid]
-        n      = len(vlist)
-        mean_v = sum(vlist) / n
-        mean_p = _ratio(mean_v, nat_est) * 100
-        sv     = sorted(vlist)
+    for j, cid in enumerate(cid_list):
+        vlist = vote_samples[:, j]
+        rlist = rank_matrix[:, j]
 
-        rank_dist = {}
-        for r in rlist:
-            rank_dist[r] = rank_dist.get(r, 0) + 1
-        rank_probs = {k: v / n for k, v in sorted(rank_dist.items())}
+        mean_v = float(vlist.mean())
+        mean_p = _ratio(mean_v, nat_est) * 100.0
+        sv     = np.sort(vlist)
+
+        rank_counts = np.bincount(rlist, minlength=nc + 1)
+        rank_probs  = {
+            str(r): round(float(rank_counts[r]) / n_runs, 4)
+            for r in range(1, nc + 1)
+            if rank_counts[r] > 0
+        }
 
         out[cid] = {
             "candidate_id":    cid,
@@ -293,15 +329,15 @@ def _monte_carlo(
             "predicted_votes": round(mean_v),
             "predicted_pct":   round(mean_p, 3),
             "confidence_interval": {
-                "p5_votes":  round(sv[int(n * 0.05)]),
-                "p25_votes": round(sv[int(n * 0.25)]),
-                "p50_votes": round(sv[int(n * 0.50)]),
-                "p75_votes": round(sv[int(n * 0.75)]),
-                "p95_votes": round(sv[int(n * 0.95)]),
-                "p5_pct":   round(_ratio(sv[int(n * 0.05)], nat_est) * 100, 3),
-                "p95_pct":  round(_ratio(sv[int(n * 0.95)], nat_est) * 100, 3),
+                "p5_votes":  round(float(sv[int(n_runs * 0.05)])),
+                "p25_votes": round(float(sv[int(n_runs * 0.25)])),
+                "p50_votes": round(float(sv[int(n_runs * 0.50)])),
+                "p75_votes": round(float(sv[int(n_runs * 0.75)])),
+                "p95_votes": round(float(sv[int(n_runs * 0.95)])),
+                "p5_pct":  round(_ratio(float(sv[int(n_runs * 0.05)]), nat_est) * 100, 3),
+                "p95_pct": round(_ratio(float(sv[int(n_runs * 0.95)]), nat_est) * 100, 3),
             },
-            "rank_probabilities": {str(k): round(v, 4) for k, v in rank_probs.items()},
+            "rank_probabilities": rank_probs,
             "trend": {
                 "slope":      round(trends[cid]["slope"],      6),
                 "momentum":   round(trends[cid]["momentum"],   6),
@@ -309,15 +345,15 @@ def _monte_carlo(
             },
         }
 
+    # Overtake probabilities between adjacent-ranked candidates
     ranking = sorted(cid_list, key=lambda x: cand_meta[x]["current_pct"], reverse=True)
     rank_changes = []
     for i in range(1, min(5, len(ranking))):
         higher = ranking[i - 1]
         lower  = ranking[i]
-        flips  = sum(
-            1 for s in range(n_runs)
-            if run_votes[lower][s] > run_votes[higher][s]
-        )
+        j_hi   = cid_list.index(higher)
+        j_lo   = cid_list.index(lower)
+        flips  = int((vote_samples[:, j_lo] > vote_samples[:, j_hi]).sum())
         rank_changes.append({
             "challenger": {"id": lower,  "name": cand_meta[lower]["name"],  "current_rank": i + 1},
             "defender":   {"id": higher, "name": cand_meta[higher]["name"], "current_rank": i},
@@ -337,6 +373,7 @@ def _monte_carlo(
             "estimated_total_valid_votes": round(nat_est),
             "uncertainty_factor":          round(rem_frac, 4),
             "regions_used":                len(estimates),
+            "dirichlet_kappa":             round(kappa, 2),
         },
     }
 
@@ -359,9 +396,9 @@ def _make_regional_forecast(regions: list[dict], cand_meta: dict) -> list[dict]:
                 "predicted_pct":   round(_ratio(votes, total) * 100, 3),
             })
         out.append({
-            "ubigeo":    r["ubigeo"],
-            "name":      r["name"],
-            "actas_pct": r["actas_pct"],
+            "ubigeo":     r["ubigeo"],
+            "name":       r["name"],
+            "actas_pct":  r["actas_pct"],
             "candidates": cands[:5],
         })
     return out
@@ -388,8 +425,8 @@ def generate_forecast() -> Optional[dict]:
         len(regions), len(history),
     )
 
-    cand_meta     = {}
-    party_to_id: dict[str, str] = {}
+    cand_meta: dict[str, dict]    = {}
+    party_to_id: dict[str, str]   = {}
     for c in national.get("candidates", []):
         cid = c.get("candidate_id", "")
         if cid:

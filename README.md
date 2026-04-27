@@ -86,7 +86,7 @@ The ONPE API requires an active browser session. `fetcher.py` manages a headless
 `storage.py` writes to a structured `data/` directory. The scheduler only persists a new snapshot when the counted-ballots percentage increases by more than 0.1%, avoiding storage of redundant updates. Atomic writes (temp file → rename) prevent consumers from reading partial data.
 
 ### Statistical Modeling
-`predictor.py` runs 100,000 Monte Carlo simulations. For each iteration, it samples vote counts from a noise distribution around observed regional totals, aggregates to a national result, and records candidate rankings. The output is a probability distribution over finishing positions rather than a single point estimate.
+`predictor.py` runs 100,000 Monte Carlo simulations using a **Dirichlet-Multinomial** model vectorized with NumPy. Rather than drawing independent Gaussian noise per candidate (which can produce vote shares that don't sum correctly), the simulator draws each run's full vote-share vector from a Dirichlet distribution whose concentration parameter κ is derived from cross-regional variance and historical volatility. This enforces compositional consistency across candidates while still capturing momentum and geographic uncertainty. The output is a probability distribution over finishing positions, confidence intervals (p5–p95), and overtake probabilities between adjacent-ranked candidates.
 
 ### AI Chat (RAG)
 The `AI/` module implements a retrieval-augmented generation pipeline:
