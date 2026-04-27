@@ -16,10 +16,10 @@ A full-stack platform for tracking live Peruvian election results from ONPE (Ofi
 ┌─────────────────────────────────────────────────────────────┐
 │  Backend (Python 3.12 / FastAPI)                            │
 │                                                             │
-│  fetcher.py ──► processor.py ──► storage.py (JSON files)   │
+│  fetcher.py ──► processor.py ──► storage.py (JSON files)    │
 │                                      │                      │
-│                              ┌───────┴───────┐             │
-│                              ▼               ▼             │
+│                              ┌───────┴───────┐              │
+│                              ▼               ▼              │
 │                       predictor.py      AI/rag.py           │
 │                    (Monte Carlo)    (vectorstore rebuild)   │
 │                                                             │
@@ -31,8 +31,8 @@ A full-stack platform for tracking live Peruvian election results from ONPE (Ofi
 ┌─────────────────────────────────────────────────────────────┐
 │  Frontend (React 19 / TypeScript / Vite)                    │
 │                                                             │
-│  Dashboard  │  Electoral Map  │  Predictions  │  Timeline  │
-│  Candidates │  History        │  AI Chat      │  Actas     │
+│  Dashboard  │  Electoral Map  │  Predictions  │  Timeline   │
+│  Candidates │  History        │  AI Chat      │  Actas      │
 └─────────────────────────────────────────────────────────────┘
 ```
 
