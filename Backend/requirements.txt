@@ -1,7 +1,7 @@
-fastapi>=0.136.0
-uvicorn[standard]>=0.45.0
-selenium>=4.43.0
-groq>=0.28.0
-sentence-transformers>=3.0.0
+fastapi>=0.136.1
+uvicorn[standard]>=0.46.0
+selenium>=4.44.0
+groq>=1.2.0
+sentence-transformers>=5.5.0
 numpy>=2.4.4
 python-dotenv>=1.2.2
